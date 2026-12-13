@@ -647,6 +647,70 @@ final class MenuInjector {
         }
     }
 
+    /**
+     * 宿主这个 composable lambda 的 block 实现的是哪个 FunctionN。
+     *
+     * <p>Kotlin 的 TypeIntrinsics.isFunctionOfArity 是按 Function0、Function1… 的顺序 instanceof 判的，
+     * 所以 block 只能实现它真正的那一个接口——多实现几个会被判成更小的 arity，
+     * ComposableLambdaImpl.invoke 里就直接抛 IllegalArgumentException。
+     */
+    private static int arityOf(Object composableLambda) {
+        if (composableLambda == null) {
+            return 2;
+        }
+        try {
+            java.lang.reflect.Field field = composableLambda.getClass().getDeclaredField("_block");
+            field.setAccessible(true);
+            Object block = field.get(composableLambda);
+            int found = arityOfBlock(block);
+            if (found >= 0) {
+                return found;
+            }
+        } catch (Throwable t) {
+            XLog.i("认不出文字 lambda 的参数个数：" + t);
+        }
+        int fallback = arityOfAnyField(composableLambda);
+        return fallback >= 0 ? fallback : 2;
+    }
+
+    private static int arityOfBlock(Object block) {
+        if (block == null) {
+            return -1;
+        }
+        for (int arity = 5; arity >= 0; arity--) {
+            Class<?> type = Anchors.load("kotlin.jvm.functions.Function" + arity);
+            if (type != null && type.isInstance(block)) {
+                return arity;
+            }
+        }
+        return -1;
+    }
+
+    /** _block 字段被改名时的兜底：把对象里的字段翻一遍，找 FunctionN。 */
+    private static int arityOfAnyField(Object holder) {
+        for (Class<?> type = holder.getClass(); type != null && type != Object.class;
+             type = type.getSuperclass()) {
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                try {
+                    field.setAccessible(true);
+                    int arity = arityOfBlock(field.get(holder));
+                    if (arity >= 0) {
+                        return arity;
+                    }
+                } catch (Throwable ignored) {
+                    // 下一个字段
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 只实现给定的那一个 FunctionN。 */
+    private static Class<?>[] lambdaInterface(int arity) {
+        Class<?> type = Anchors.load("kotlin.jvm.functions.Function" + arity);
+        return type == null ? new Class<?>[0] : new Class<?>[]{type};
+    }
+
     /** ComposableLambdaImpl 会按调用点的参数个数把 _block 转成 FunctionN，这里把 0..4 都实现上。 */
     private static Class<?>[] lambdaInterfaces() {
         java.util.List<Class<?>> types = new java.util.ArrayList<>();
@@ -679,7 +743,7 @@ final class MenuInjector {
     /** 在菜单内容里组合出「多选」这一项。 */
     private static void composeItem(int target, Object composer) throws Throwable {
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(textIsLambda, iconDrawn, composer);
+        Object text = buildTextLambda(textIsLambda, iconDrawn, composer, 2);
         Object click = buildClickLambda(target);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = null;
@@ -839,7 +903,8 @@ final class MenuInjector {
         Object[] args = param.args;
         hostItemClick = args[1];
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(textIsLambda, iconDrawn, args[8]);
+        int textArity = textIsLambda ? arityOf(args[0]) : 2;
+        Object text = buildTextLambda(textIsLambda, iconDrawn, args[8], textArity);
         Object click = buildClickLambda(pendingTarget);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = defaultColors();
@@ -879,7 +944,7 @@ final class MenuInjector {
         Object[] args = param.args;
         hostItemClick = args[1];
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(true, iconDrawn);
+        Object text = buildTextLambda(true, iconDrawn, param.args[8], arityOf(param.args[1]));
         Object click = buildClickLambda(pendingTarget);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = defaultColors();
@@ -976,12 +1041,12 @@ final class MenuInjector {
 
     private static Object buildTextLambda(boolean expressive, final boolean[] iconDrawn)
             throws Throwable {
-        return buildTextLambda(expressive, iconDrawn, null);
+        return buildTextLambda(expressive, iconDrawn, null, 2);
     }
 
     private static Object buildTextLambda(boolean expressive, final boolean[] iconDrawn,
-                                          Object composer) throws Throwable {
-        Object block = Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
+                                          Object composer, int arity) throws Throwable {
+        Object block = Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterface(arity),
                 new java.lang.reflect.InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
@@ -1005,7 +1070,7 @@ final class MenuInjector {
         if (iconMethod == null || selectIcon == null || emptyModifier == null) {
             return null;
         }
-        return Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
+        return Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterface(2),
                 new java.lang.reflect.InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
