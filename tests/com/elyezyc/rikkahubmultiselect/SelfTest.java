@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import kotlin.Result;
+import kotlin.coroutines.Continuation;
 import kotlin.coroutines.intrinsics.CoroutineSingletons;
 import kotlin.coroutines.jvm.internal.ContinuationImpl;
 
@@ -111,13 +112,13 @@ public final class SelfTest {
         Suspend.init(SelfTest.class.getClassLoader());
         FakeHost host = new FakeHost();
 
-        Method direct = FakeHost.class.getMethod("echo", int.class, ContinuationImpl.class);
+        Method direct = FakeHost.class.getMethod("echo", int.class, Continuation.class);
         check("挂起函数直接返回", Integer.valueOf(42).equals(Suspend.call(host, direct, 21)));
 
-        Method later = FakeHost.class.getMethod("echoLater", int.class, ContinuationImpl.class);
+        Method later = FakeHost.class.getMethod("echoLater", int.class, Continuation.class);
         check("挂起后由别的线程恢复", Integer.valueOf(42).equals(Suspend.call(host, later, 41)));
 
-        Method failing = FakeHost.class.getMethod("failLater", ContinuationImpl.class);
+        Method failing = FakeHost.class.getMethod("failLater", Continuation.class);
         boolean threw = false;
         String message = null;
         try {
@@ -127,6 +128,16 @@ public final class SelfTest {
             message = expected.getMessage();
         }
         check("以失败恢复时抛出原异常", threw && "宿主动手了".equals(message));
+
+        // 宿主把续体形参收窄成 ContinuationImpl 时，代理接不住，要明确报错（调用方改用非挂起路径）
+        Method narrowed = FakeHost.class.getMethod("narrowed", ContinuationImpl.class);
+        boolean unsupported = false;
+        try {
+            Suspend.call(host, narrowed);
+        } catch (UnsupportedOperationException expected) {
+            unsupported = true;
+        }
+        check("续体被收窄成具体类时明确报错", unsupported);
     }
 
     private static void check(String label, boolean ok) {
@@ -183,19 +194,23 @@ public final class SelfTest {
     /** 宿主挂起函数的替身。 */
     public static final class FakeHost {
 
-        public Object echo(int value, ContinuationImpl continuation) {
+        public Object echo(int value, Continuation continuation) {
             return value * 2;
         }
 
-        public Object echoLater(final int value, final ContinuationImpl continuation) {
+        public Object echoLater(final int value, final Continuation continuation) {
             new Thread(() -> continuation.resumeWith(value + 1), "fake-host").start();
             return CoroutineSingletons.COROUTINE_SUSPENDED;
         }
 
-        public Object failLater(final ContinuationImpl continuation) {
+        public Object failLater(final Continuation<Object> continuation) {
             new Thread(() -> continuation.resumeWith(
                     new Result.Failure(new IllegalStateException("宿主动手了"))), "fake-host").start();
             return CoroutineSingletons.COROUTINE_SUSPENDED;
+        }
+
+        public Object narrowed(ContinuationImpl continuation) {
+            return null;
         }
     }
 

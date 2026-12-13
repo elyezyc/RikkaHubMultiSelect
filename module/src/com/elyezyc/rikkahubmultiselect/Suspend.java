@@ -6,25 +6,26 @@
  */
 package com.elyezyc.rikkahubmultiselect;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-
-import kotlin.coroutines.Continuation;
-import kotlin.coroutines.CoroutineContext;
-import kotlin.coroutines.EmptyCoroutineContext;
-import kotlin.coroutines.jvm.internal.ContinuationImpl;
 
 /**
  * 把 Kotlin 的 {@code suspend} 函数当同步函数调用。
  *
- * <p>做法是给挂起函数传一个自己的续体（{@link Waiter}）：函数要么直接返回结果，要么返回
+ * <p>做法是给挂起函数传一个自己的续体：函数要么直接返回结果，要么返回
  * {@code COROUTINE_SUSPENDED} 并在之后的某个线程上恢复续体。调用方线程一直等到续体被恢复为止。
  *
- * <p>续体必须是 {@code kotlin.coroutines.jvm.internal.ContinuationImpl} 的子类，因为 R8 会把不少
- * 挂起函数的续体形参从 {@code Continuation} 收窄成这个具体类，普通 {@code Continuation} 会被反射拒收。
- * 这类调用都从后台线程发起，所以阻塞等待是安全的。
+ * <p>注意这里**不能**用编译期的 {@code kotlin.coroutines.jvm.internal.ContinuationImpl} 去继承：
+ * 模块的类由 Vector 自己的类加载器加载，它自带一份 kotlin-stdlib，继承出来的类对宿主来说
+ * 是另一个类型，反射会直接拒绝（{@code IllegalArgumentException: argument has type ...}）。
+ * 所以这里只用宿主的类加载器加载 {@code kotlin.coroutines.Continuation} 接口，用动态代理实现它。
+ *
+ * <p>宿主的挂起函数如果被 R8 把续体形参收窄成 {@code ContinuationImpl} 这类具体类，代理接不住，
+ * 会抛 {@link UnsupportedOperationException}，调用方需要换非挂起的路径。
  */
 final class Suspend {
 
@@ -34,7 +35,10 @@ final class Suspend {
     /** {@code kotlin.Result.Failure}：续体以失败恢复时传的就是它的实例。 */
     private static Class<?> failureType;
     private static Method failureGetter;
-    private static java.lang.reflect.Field failureField;
+    private static Field failureField;
+
+    private static ClassLoader loader;
+    private static Object emptyContext;
 
     /** 单次宿主操作最多等这么久，避免界面卡死在某个永远不恢复的续体上。 */
     private static final long TIMEOUT_MS = 60_000L;
@@ -42,8 +46,9 @@ final class Suspend {
     private Suspend() {
     }
 
-    static void init(ClassLoader loader) {
-        Class<?> singletons = Reflect.load(loader, "kotlin.coroutines.intrinsics.CoroutineSingletons");
+    static void init(ClassLoader classLoader) {
+        loader = classLoader;
+        Class<?> singletons = Reflect.load(classLoader, "kotlin.coroutines.intrinsics.CoroutineSingletons");
         if (singletons != null) {
             coroutineSuspended = Reflect.get(Reflect.field(singletons, "COROUTINE_SUSPENDED"), null);
         }
@@ -51,11 +56,16 @@ final class Suspend {
             XLog.i("找不到 COROUTINE_SUSPENDED，将按类名判断挂起");
         }
 
-        Class<?> failure = Reflect.load(loader, "kotlin.Result$Failure");
+        Class<?> failure = Reflect.load(classLoader, "kotlin.Result$Failure");
         if (failure != null) {
             failureType = failure;
             failureGetter = Reflect.method(failure, "getException", 0);
             failureField = Reflect.field(failure, "exception");
+        }
+
+        Class<?> empty = Reflect.load(classLoader, "kotlin.coroutines.EmptyCoroutineContext");
+        if (empty != null) {
+            emptyContext = Reflect.get(Reflect.field(empty, "INSTANCE"), null);
         }
     }
 
@@ -71,10 +81,50 @@ final class Suspend {
         if (method == null) {
             throw new IllegalStateException("宿主方法不存在");
         }
-        Waiter waiter = new Waiter();
+        Class<?>[] parameters = method.getParameterTypes();
+        Class<?> continuationType = parameters[parameters.length - 1];
+        if (!continuationType.isInterface()) {
+            throw new UnsupportedOperationException(
+                    "宿主的续体形参收窄成了 " + continuationType.getName() + "，无法用代理传入");
+        }
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final Object[] box = new Object[2];
+        Object continuation = Proxy.newProxyInstance(loader, new Class<?>[]{continuationType},
+                new java.lang.reflect.InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method invoked, Object[] values) {
+                        String name = invoked.getName();
+                        if ("resumeWith".equals(name)) {
+                            Object result = values == null ? null : values[0];
+                            if (result != null && failureType != null
+                                    && failureType.isInstance(result)) {
+                                box[1] = failureOf(result);
+                            } else {
+                                box[0] = result;
+                            }
+                            latch.countDown();
+                            return null;
+                        }
+                        if ("getContext".equals(name)) {
+                            return emptyContext;
+                        }
+                        if ("hashCode".equals(name)) {
+                            return System.identityHashCode(proxy);
+                        }
+                        if ("equals".equals(name)) {
+                            return proxy == (values == null ? null : values[0]);
+                        }
+                        if ("toString".equals(name)) {
+                            return "RikkaHubMultiSelect$Continuation";
+                        }
+                        return null;
+                    }
+                });
+
         Object[] full = new Object[args.length + 1];
         System.arraycopy(args, 0, full, 0, args.length);
-        full[args.length] = waiter;
+        full[args.length] = continuation;
 
         Object result;
         try {
@@ -85,11 +135,13 @@ final class Suspend {
         }
 
         if (isSuspended(result)) {
-            waiter.await(TIMEOUT_MS);
-            if (waiter.error != null) {
-                throw waiter.error;
+            if (!latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                throw new IllegalStateException("宿主操作超过 " + (TIMEOUT_MS / 1000) + " 秒没有返回");
             }
-            return waiter.value;
+            if (box[1] != null) {
+                throw (Throwable) box[1];
+            }
+            return box[0];
         }
         return result;
     }
@@ -122,51 +174,5 @@ final class Suspend {
             // 下面给个通用错误
         }
         return new IllegalStateException("宿主协程以失败结束（无法读取异常）");
-    }
-
-    /** 真正的续体：宿主恢复它时，把值或异常记下来并唤醒等待线程。 */
-    private static final class Waiter extends ContinuationImpl {
-
-        private final CountDownLatch latch = new CountDownLatch(1);
-
-        private volatile Object value;
-        private volatile Throwable error;
-
-        private Waiter() {
-            super(NoOp.INSTANCE);
-        }
-
-        @Override
-        protected Object invokeSuspend(Object result) {
-            if (result != null && failureType != null && failureType.isInstance(result)) {
-                error = failureOf(result);
-            } else {
-                value = result;
-            }
-            latch.countDown();
-            return null;
-        }
-
-        private void await(long timeoutMs) throws InterruptedException {
-            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                throw new IllegalStateException("宿主操作超过 " + (timeoutMs / 1000) + " 秒没有返回");
-            }
-        }
-    }
-
-    /** 续体需要一个「下游」：结果没人接，丢掉即可。 */
-    private static final class NoOp implements Continuation<Object> {
-
-        private static final NoOp INSTANCE = new NoOp();
-
-        @Override
-        public CoroutineContext getContext() {
-            return EmptyCoroutineContext.INSTANCE;
-        }
-
-        @Override
-        public void resumeWith(Object result) {
-            // 结果由 Waiter 自己保存
-        }
     }
 }

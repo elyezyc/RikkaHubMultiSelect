@@ -99,38 +99,19 @@ final class Conversations {
 
     /** @return 真正删掉的会话数量 */
     static int delete(List<String> ids) throws Throwable {
-        // 优先走 ChatService.deleteConversation(Uuid)：宿主自己删除会话也是这条路，
-        // 它会停掉正在跑的生成、清掉草稿、通知界面刷新；只删仓库的话界面可能不刷新。
-        Object chat = Host.chatService();
-        Method chatDelete = chat == null ? null : Anchors.inClass(chat.getClass(),
-                "deleteConversation", descriptor ->
-                        descriptor.startsWith("(Lkotlin/uuid/Uuid;"));
-        Method getById = null;
-        Method delete = null;
-        if (chatDelete == null) {
-            Object repo = Host.repository();
-            getById = Reflect.method(Host.repositoryClass(), "getConversationById", 2);
-            delete = Reflect.method(Host.repositoryClass(), "deleteConversation", 2);
-            if (getById == null || delete == null) {
-                throw new NoSuchMethodException("ConversationRepository 的删除接口变了");
-            }
-        }
+        // 直接删表：宿主的 deleteConversation 是挂在 suspend 上的，而 R8 把它的续体形参收窄成了
+        // ContinuationImpl，模块的续体（Vector 自己的类加载器）过不了类型检查。
+        // 这里按宿主删除时的顺序清：消息索引 → 索引映射 → 收藏 → 会话行（message_node 由外键级联删）。
         int deleted = 0;
         Throwable firstError = null;
         for (String id : ids) {
             try {
-                if (chatDelete != null) {
-                    Suspend.call(chat, chatDelete, Uuids.parse(id));
-                    deleted++;
-                } else {
-                    Object conversation = Suspend.call(Host.repository(), getById, Uuids.parse(id));
-                    if (conversation == null) {
-                        XLog.i("删除会话时找不到这一条：" + id);
-                        continue;
-                    }
-                    Suspend.call(Host.repository(), delete, conversation);
-                    deleted++;
-                }
+                execQuiet("DELETE FROM message_fts WHERE rowid IN "
+                        + "(SELECT fts_rowid FROM message_fts_rowid WHERE conversation_id = ?)", id);
+                execQuiet("DELETE FROM message_fts_rowid WHERE conversation_id = ?", id);
+                execQuiet("DELETE FROM favorites WHERE ref_key LIKE ?", id + ":%");
+                write("DELETE FROM conversationentity WHERE id = ?", new Object[]{id});
+                deleted++;
             } catch (Throwable t) {
                 XLog.e("删除会话失败：" + id, t);
                 if (firstError == null) {
@@ -142,6 +123,15 @@ final class Conversations {
             throw firstError;
         }
         return deleted;
+    }
+
+    /** 可选表的清理失败不影响删除本身。 */
+    private static void execQuiet(String sql, String id) {
+        try {
+            exec(sql, new Object[]{id});
+        } catch (Throwable t) {
+            XLog.i("清理可选表失败：" + t);
+        }
     }
 
     static int pin(List<String> ids, boolean pinned) throws Throwable {
