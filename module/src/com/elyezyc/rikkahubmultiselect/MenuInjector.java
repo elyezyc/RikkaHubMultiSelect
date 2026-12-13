@@ -60,6 +60,13 @@ final class MenuInjector {
     private static boolean iconAvailable;
     /** 3.4.0 起经典菜单项的文字参数从 Function2 变成了 ComposableLambdaImpl。 */
     private static boolean textIsLambda;
+    private static Class<?> menuDefaults;
+    private static Object menuItemPadding;
+    private static Method menuItemColorsMethod;
+    private static Method lambdaInvokeBridge;
+    private static final java.util.Map<Integer, Method> invokeBridges = new java.util.HashMap<>();
+    private static final java.util.Set<Object> WRAPPED =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
 
     private static boolean resolved;
     private static boolean classicBroken;
@@ -153,6 +160,13 @@ final class MenuInjector {
                 throw new NoSuchMethodException("找不到 CardKt#DropdownMenuItem");
             }
             textIsLambda = classicItem.getParameterTypes()[0] != function2;
+            resolveMenuDefaults();
+            try {
+                lambdaInvokeBridge = lambdaImpl.getMethod("invoke", Object.class, Object.class);
+                lambdaInvokeBridge.setAccessible(true);
+            } catch (Throwable t) {
+                XLog.e("找不到 ComposableLambdaImpl#invoke(Object,Object)", t);
+            }
 
             hookConversationItem();
             hookProviderItem();
@@ -162,10 +176,6 @@ final class MenuInjector {
                 hookPopup();
             }
             hookContent();
-            hookMenuItem(classicItem, true);
-            if (expressiveItem != null) {
-                hookMenuItem(expressiveItem, false);
-            }
             iconAvailable = iconMethod != null && selectIcon != null && emptyModifier != null;
             resolved = true;
             XLog.i("菜单注入已启用（经典菜单项：" + classicItem.getDeclaringClass().getSimpleName()
@@ -174,6 +184,26 @@ final class MenuInjector {
             resolved = false;
             XLog.e("菜单注入不可用（宿主可能改版了）", t);
         }
+    }
+
+    /** 菜单项的内边距和默认配色：内边距是 MenuDefaults 里的静态字段，不组合也能读。 */
+    private static void resolveMenuDefaults() {
+        menuDefaults = Anchors.load("androidx.compose.material3.MenuDefaults");
+        if (menuDefaults == null) {
+            XLog.i("找不到 MenuDefaults，菜单项用默认内边距");
+            return;
+        }
+        try {
+            java.lang.reflect.Field field = menuDefaults.getDeclaredField("DropdownMenuItemContentPadding");
+            field.setAccessible(true);
+            menuItemPadding = field.get(null);
+            XLog.i("菜单项内边距取自 MenuDefaults.DropdownMenuItemContentPadding");
+        } catch (Throwable t) {
+            XLog.i("取菜单项内边距失败：" + t);
+        }
+        menuItemColorsMethod = Anchors.inClass(menuDefaults, "itemColors", descriptor ->
+                descriptor.startsWith("(Landroidx/compose/runtime/GapComposer;)")
+                        && descriptor.endsWith("Landroidx/compose/material3/MenuItemColors;"));
     }
 
     private static Method findTextMethod() throws NoSuchMethodException {
@@ -565,6 +595,14 @@ final class MenuInjector {
                             }
                             armedTarget = NONE;
                             armedId = null;
+                            // 把「多选」拼在菜单内容最前面：在宿主自己的内容 lambda 里组合，
+                            // 不直接在挂钩回调里调 composable
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (lambdaImpl.isInstance(param.args[i])) {
+                                    param.args[i] = wrapMenuContent(param.args[i], target);
+                                    break;
+                                }
+                            }
                         }
                     } catch (Throwable t) {
                         XLog.e("识别菜单失败", t);
@@ -574,6 +612,113 @@ final class MenuInjector {
         } catch (Throwable t) {
             XLog.e("挂 DropdownMenuPopup 失败", t);
         }
+    }
+
+    /** 用一层内容 lambda 包住宿主的菜单内容：先放「多选」，再原样组合宿主的内容。 */
+    private static Object wrapMenuContent(Object original, final int target) {
+        if (original == null || WRAPPED.contains(original)) {
+            return original;
+        }
+        try {
+            Object block = Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args)
+                                throws Throwable {
+                            if (!"invoke".equals(method.getName()) || args == null) {
+                                return fallback(proxy, method, args);
+                            }
+                            int arity = args.length;
+                            Object composer = arity >= 2 ? args[arity - 2] : null;
+                            composeItem(target, composer);
+                            Method bridge = invokeBridge(arity);
+                            if (bridge != null) {
+                                bridge.invoke(original, args);
+                            }
+                            return unit();
+                        }
+                    });
+            Object wrapper = lambdaCtor.newInstance(LAMBDA_KEY + 1, false, block);
+            WRAPPED.add(wrapper);
+            return wrapper;
+        } catch (Throwable t) {
+            XLog.e("包装菜单内容失败", t);
+            return original;
+        }
+    }
+
+    /** ComposableLambdaImpl 会按调用点的参数个数把 _block 转成 FunctionN，这里把 0..4 都实现上。 */
+    private static Class<?>[] lambdaInterfaces() {
+        java.util.List<Class<?>> types = new java.util.ArrayList<>();
+        for (int i = 0; i <= 4; i++) {
+            Class<?> type = Anchors.load("kotlin.jvm.functions.Function" + i);
+            if (type != null) {
+                types.add(type);
+            }
+        }
+        return types.toArray(new Class<?>[0]);
+    }
+
+    private static Method invokeBridge(int arity) {
+        if (invokeBridges.containsKey(arity)) {
+            return invokeBridges.get(arity);
+        }
+        Method bridge = null;
+        Class<?>[] params = new Class<?>[arity];
+        java.util.Arrays.fill(params, Object.class);
+        try {
+            bridge = lambdaImpl.getMethod("invoke", params);
+            bridge.setAccessible(true);
+        } catch (Throwable t) {
+            XLog.e("找不到 ComposableLambdaImpl#invoke/" + arity, t);
+        }
+        invokeBridges.put(arity, bridge);
+        return bridge;
+    }
+
+    /** 在菜单内容里组合出「多选」这一项。 */
+    private static void composeItem(int target, Object composer) throws Throwable {
+        final boolean[] iconDrawn = new boolean[1];
+        Object text = buildTextLambda(textIsLambda, iconDrawn);
+        Object click = buildClickLambda(target);
+        Object icon = buildIconLambda(iconDrawn);
+        Object colors = null;
+        if (menuItemColorsMethod != null) {
+            try {
+                colors = menuItemColorsMethod.invoke(null, composer);
+            } catch (Throwable t) {
+                XLog.i("取菜单项默认配色失败：" + t);
+            }
+        }
+        if (colors == null) {
+            colors = defaultColors();
+        }
+        classicItem.invoke(null, text, click,
+                emptyModifier == null ? fallbackModifier() : emptyModifier,
+                icon, null, Boolean.TRUE, colors, menuItemPadding, composer, 0, 0);
+    }
+
+    private static Object fallbackModifier() {
+        Class<?> modifier = Anchors.load("androidx.compose.ui.Modifier");
+        if (modifier == null) {
+            return null;
+        }
+        Class<?> companion = Anchors.load("androidx.compose.ui.Modifier$Companion");
+        if (companion == null) {
+            return null;
+        }
+        for (java.lang.reflect.Field field : companion.getDeclaredFields()) {
+            try {
+                field.setAccessible(true);
+                Object value = field.get(null);
+                if (value != null && modifier.isInstance(value)) {
+                    return value;
+                }
+            } catch (Throwable ignored) {
+                // 下一个
+            }
+        }
+        return null;
     }
 
     private static void hookContent() {
@@ -808,7 +953,11 @@ final class MenuInjector {
                 }
             }
             long color = pack(palette == null ? 0xFF1D1B20 : palette.onSurface);
-            return colorsCtor.newInstance(color, color, color, color, color, color, color, color);
+            Object[] args = new Object[colorsCtor.getParameterCount()];
+            for (int i = 0; i < args.length; i++) {
+                args[i] = colorsCtor.getParameterTypes()[i] == int.class ? 0 : color;
+            }
+            return colorsCtor.newInstance(args);
         } catch (Throwable t) {
             XLog.i("拼菜单项颜色失败：" + t);
             return null;
@@ -827,12 +976,12 @@ final class MenuInjector {
 
     private static Object buildTextLambda(boolean expressive, final boolean[] iconDrawn)
             throws Throwable {
-        Object block = Proxy.newProxyInstance(function2.getClassLoader(), new Class<?>[]{function2},
+        Object block = Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
                 new java.lang.reflect.InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
                         if ("invoke".equals(method.getName()) && args != null && args.length >= 2) {
-                            drawText(args[0], iconDrawn);
+                            drawText(args[args.length - 2], iconDrawn);
                             return unit();
                         }
                         return fallback(proxy, method, args);
@@ -845,7 +994,7 @@ final class MenuInjector {
         if (iconMethod == null || selectIcon == null || emptyModifier == null) {
             return null;
         }
-        return Proxy.newProxyInstance(function2.getClassLoader(), new Class<?>[]{function2},
+        return Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
                 new java.lang.reflect.InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
@@ -854,7 +1003,7 @@ final class MenuInjector {
                                 Palette palette = Palette.current();
                                 int tint = palette == null ? 0xFF49454F : palette.onSurfaceVariant;
                                 iconMethod.invoke(null, selectIcon, null, emptyModifier, pack(tint),
-                                        args[0], 0, 0);
+                                        args[args.length - 2], 0, 0);
                                 iconDrawn[0] = true;
                             } catch (Throwable t) {
                                 XLog.e("画菜单图标失败", t);

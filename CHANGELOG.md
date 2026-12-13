@@ -1,5 +1,27 @@
 # 更新日志
 
+## 1.1.1 — 2026-12-13
+
+修 1.1.0 在 3.4.0 上打开菜单就崩的问题（`Compose Runtime internal error ... Start/end imbalance`）。
+
+原因是 1.1.0 从 `DropdownMenuItem` 的挂钩回调里直接调宿主的 `DropdownMenuItem` 组合菜单项：
+3.4.0 把文字参数从 `Function2` 换成了 `ComposableLambdaImpl`，而 `ComposableLambdaImpl` 会按调用点的
+参数个数把内部 block 转成 `FunctionN`；传一个 `Function2` 进去，遇到 3 个参数的调用点就会在组合里抛异常，
+异常被我们的兜底 catch 吞掉，Compose 的分组计数就对不上了。
+
+改动：
+
+- 不再在挂钩回调里调 composable。改成钩 `DropdownMenuPopup`，把宿主的**菜单内容 lambda** 包一层：
+  在内容 lambda 里先组合「多选」，再原样调用宿主的内容。这是真正的组合上下文，参数个数也和宿主一致。
+- 文字 / 图标 / 内容这几层 lambda 的 block 都改成同时实现 `Function0..Function4`，
+  `ComposableLambdaImpl` 按几个参数调都能接住；转发宿主内容时按实际参数个数选对应的 `invoke` 桥。
+- `MenuItemColors` 的构造器参数个数按实际签名来（3.3.0 是 8 个 long，3.4.0 是 6 个 long），
+  之前 3.4.0 上一直构造失败、悄悄退回了宿主自己的颜色。
+- 菜单项的内边距直接读 `MenuDefaults.DropdownMenuItemContentPadding` 静态字段，颜色用
+  `MenuDefaults.itemColors(composer)`，和宿主菜单项一致。
+
+## 1.1.0 — 2026-12-13
+
 ## 1.1.0 — 2026-12-13
 
 修复两个问题：内置的删除不灵，以及 RikkaHub 升到 3.4.0 之后模块整个不工作。

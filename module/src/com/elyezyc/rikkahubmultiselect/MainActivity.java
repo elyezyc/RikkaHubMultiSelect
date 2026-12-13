@@ -16,7 +16,7 @@ import android.widget.TextView;
  */
 public final class MainActivity extends Activity {
 
-    static final String VERSION = "1.1.0";
+    static final String VERSION = "1.1.1";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

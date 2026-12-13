@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK="${1:-$ROOT/dist/RikkaHubMultiSelect-1.1.0.apk}"
+APK="${1:-$ROOT/dist/RikkaHubMultiSelect-1.1.1.apk}"
 JDK_HOME="${JDK_HOME:-$(ls -d "$ROOT"/tools/jdk-* 2>/dev/null | head -1 || true)}"
 
 echo "############ 1/3 反射锚点（对照宿主 APK） ############"
