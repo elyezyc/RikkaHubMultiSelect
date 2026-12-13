@@ -31,12 +31,22 @@ public final class SelfTest {
         testCopyWithDefaults();
         testCopyFallbackOrder();
         testSuspendBridge();
+        testDescriptors();
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
             System.exit(1);
         }
+    }
+
+    private static void testDescriptors() {
+        check("参数个数：空", Anchors.paramCount("()V") == 0);
+        check("参数个数：混合", Anchors.paramCount("(Lme/x/A;IJZ[Ljava/lang/String;)V") == 5);
+        check("参数个数：数组算一个", Anchors.paramCount("([I[Ljava/lang/String;D)V") == 3);
+        check("描述符：int 参数", Anchors.descriptorOf(int.class).equals("I"));
+        check("描述符：数组", Anchors.descriptorOf(int[].class).equals("[I"));
+        check("描述符：类", Anchors.descriptorOf(String.class).equals("Ljava/lang/String;"));
     }
 
     private static void testPlaceholders() {

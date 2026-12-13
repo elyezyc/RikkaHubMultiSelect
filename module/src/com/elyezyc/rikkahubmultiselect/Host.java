@@ -36,10 +36,14 @@ final class Host {
 
     private static volatile Object settingsStore;
     private static volatile Object conversationRepo;
+    private static volatile Object chatService;
     private static volatile WeakReference<Activity> currentActivity;
+    private static volatile boolean uiReady;
+    private static volatile boolean uiScheduled;
 
     private static Class<?> settingsStoreClass;
     private static Class<?> repositoryClass;
+    private static Class<?> chatServiceClass;
     private static Class<?> settingsClass;
     private static Class<?> providerSettingClass;
     private static Class<?> stateFlowClass;
@@ -73,11 +77,10 @@ final class Host {
         providerSettingClass = Reflect.load(classLoader, "me.rerere.ai.provider.ProviderSetting");
         stateFlowClass = Reflect.load(classLoader, "kotlinx.coroutines.flow.StateFlow");
         roomDatabaseClass = Reflect.load(classLoader, "androidx.room.RoomDatabase");
+        chatServiceClass = Reflect.load(classLoader, "me.rerere.rikkahub.service.ChatService");
         function0Class = Reflect.load(classLoader, "kotlin.jvm.functions.Function0");
         function1Class = Reflect.load(classLoader, "kotlin.jvm.functions.Function1");
         Conversations.init(classLoader);
-        Selection.install(classLoader);
-        MenuInjector.install(classLoader);
 
         capture(settingsStoreClass, "SettingsStore", new Sink() {
             @Override
@@ -89,6 +92,12 @@ final class Host {
             @Override
             public void accept(Object value) {
                 conversationRepo = value;
+            }
+        });
+        capture(chatServiceClass, "ChatService", new Sink() {
+            @Override
+            public void accept(Object value) {
+                chatService = value;
             }
         });
         hookActivity();
@@ -122,6 +131,11 @@ final class Host {
 
     static ClassLoader loader() {
         return loader;
+    }
+
+    /** 宿主的 ChatService：删除会话走它自己的路径（会顺手停掉生成、清草稿、通知界面）。 */
+    static Object chatService() {
+        return chatService;
     }
 
     // ---------------------------------------------------------------- 单例
@@ -286,6 +300,37 @@ final class Host {
         XLog.i(label + " 构造器已挂钩 " + count + " 个");
     }
 
+    /**
+     * 第一次拿到 Activity 之后装界面钩子：这时才有 APK 路径可以读 DEX。
+     * 读 DEX 要几百毫秒，放到后台线程做，别卡住启动的第一帧。
+     */
+    private static void ensureUi(final Activity activity) {
+        if (uiReady || uiScheduled) {
+            return;
+        }
+        synchronized (Host.class) {
+            if (uiReady || uiScheduled) {
+                return;
+            }
+            uiScheduled = true;
+        }
+        final String apkPath = activity.getApplicationInfo().sourceDir;
+        Thread thread = new Thread(() -> {
+            long start = System.currentTimeMillis();
+            try {
+                Anchors.init(apkPath, loader);
+                Selection.install(loader);
+                MenuInjector.install(loader);
+                uiReady = true;
+                XLog.i("界面钩子就绪，用时 " + (System.currentTimeMillis() - start) + "ms");
+            } catch (Throwable t) {
+                XLog.e("界面钩子安装失败", t);
+            }
+        }, "RikkaHubMultiSelect-ui");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     private static void hookActivity() {
         Class<?> activityClass = Reflect.load(loader, "me.rerere.rikkahub.RouteActivity");
         if (activityClass == null) {
@@ -306,6 +351,7 @@ final class Host {
                         }
                         Activity activity = (Activity) param.thisObject;
                         currentActivity = new WeakReference<>(activity);
+                        ensureUi(activity);
                         // Activity 重建（旋转屏幕等）后工具栏会跟着没，重新挂一下
                         if (Selection.mode() != Selection.NONE) {
                             SelectionBar.show(activity);

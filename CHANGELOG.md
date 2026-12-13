@@ -1,5 +1,50 @@
 # 更新日志
 
+## 1.1.0 — 2026-12-13
+
+修复两个问题：内置的删除不灵，以及 RikkaHub 升到 3.4.0 之后模块整个不工作。
+
+### 修复：RikkaHub 3.4.0 之后用不了
+
+3.4.0 用 R8 重新合并了一批文件类，模块原先按类名写死的几个挂钩点全被搬了家：
+
+| 挂钩点 | 3.3.0 在 | 3.4.0 搬到了 |
+| --- | --- | --- |
+| `ConversationItem` | `ChatListKt` | `kotlin.io.TextStreamsKt` |
+| `AssistantItem` | `AssistantPageKt` | `org.bouncycastle.math.raw.Nat224` |
+| `mutableStateOf$default` | `androidx.compose.runtime.Updater` | `androidx.compose.runtime.Stack` |
+| `Modifier.alpha` | `contrast.Contrast` | `androidx.core.view.ViewKt` |
+| HugeIcons 图标 getter | `io.ktor.http.cio.HttpBodyKt` 等 | `io.ktor.http.QueryKt`、`me.rerere.asr.WavKt` 等 |
+
+改动：
+
+- 不再按类名找这些成员。模块启动时读一遍宿主 APK 的 DEX 方法表（`DexIndex`），
+  按「方法名 + 签名」找声明它的类（`Anchors`）；DEX 的方法表本来就记录了每个方法属于哪个类，
+  几百毫秒解析完，R8 以后再怎么搬都能找到。类名查找只作为兜底。
+- 3.4.0 的经典菜单项把文字参数从 `Function2` 换成了 `ComposableLambdaImpl`，注入时按实际形参类型
+  决定要不要包一层。
+- `MenuItemColors` 构造器从 8 个 long 变成 6 个 long（3.4.0 还有一个 6 个 long 加一个 int 的版本），
+  三种都试。
+- 图标、文字、菜单容器这几个函数改成按签名找，宿主改签名时会在日志里写清楚缺了哪一项。
+
+### 修复：删除不生效
+
+之前的删除直接走 `ConversationRepository`：库里删掉了，但宿主的 `ChatService` 没参与，
+正在跑的生成、内存里的会话、草稿都没清，列表也可能不刷新，看起来就是「删不掉」。
+
+现在删除改走 `ChatService.deleteConversation(Uuid)`，和宿主自己长按删除是同一条路径：
+停生成、清草稿、删库和附件、发 `conversationDeletedFlow`、界面跟着刷新。拿不到 `ChatService`
+时（比如它还没被创建）才退回仓库接口。
+
+顺带把逐条删除改成了「一条失败不影响其它条」：失败的记日志、最后汇报实际删掉几条，
+全部失败才报错。
+
+### 其它
+
+- 版本号 1.1.0（versionCode 2）。
+- `./verify.sh` 现在会同时对着 3.3.0 和 3.4.0 的 APK 核锚点（各 86 项），单测增到 27 项
+  （补了描述符解析、形参计数）。
+
 ## 1.0.0 — 2026-11-21
 
 首个版本，对照 RikkaHub 3.3.0。

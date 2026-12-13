@@ -58,6 +58,8 @@ final class MenuInjector {
     private static Object emptyModifier;
     private static Object selectIcon;
     private static boolean iconAvailable;
+    /** 3.4.0 起经典菜单项的文字参数从 Function2 变成了 ComposableLambdaImpl。 */
+    private static boolean textIsLambda;
 
     private static boolean resolved;
     private static boolean classicBroken;
@@ -128,10 +130,16 @@ final class MenuInjector {
             unitInstance = Reflect.get(Reflect.field(unit, "INSTANCE"), null);
             lambdaCtor = lambdaImpl.getDeclaredConstructor(int.class, boolean.class, Object.class);
             lambdaCtor.setAccessible(true);
-            colorsCtor = menuItemColors.getDeclaredConstructor(
-                    long.class, long.class, long.class, long.class,
-                    long.class, long.class, long.class, long.class);
-            colorsCtor.setAccessible(true);
+            colorsCtor = Anchors.constructor(menuItemColors, 8, 0);
+            if (colorsCtor == null) {
+                colorsCtor = Anchors.constructor(menuItemColors, 6, 0);
+            }
+            if (colorsCtor == null) {
+                colorsCtor = Anchors.constructor(menuItemColors, 6, 1);
+            }
+            if (colorsCtor == null) {
+                XLog.i("MenuItemColors 构造器认不出来，菜单项用宿主自带颜色");
+            }
 
             textMethod = findTextMethod();
             iconMethod = findIconMethod();
@@ -144,6 +152,7 @@ final class MenuInjector {
             if (classicItem == null) {
                 throw new NoSuchMethodException("找不到 CardKt#DropdownMenuItem");
             }
+            textIsLambda = classicItem.getParameterTypes()[0] != function2;
 
             hookConversationItem();
             hookProviderItem();
@@ -168,128 +177,67 @@ final class MenuInjector {
     }
 
     private static Method findTextMethod() throws NoSuchMethodException {
-        for (Method method : textKt.getDeclaredMethods()) {
-            if (!method.getName().startsWith("Text-")) {
-                continue;
-            }
-            Class<?>[] types = method.getParameterTypes();
-            if (types.length == 20
-                    && types[0] == String.class
-                    && types[16].getName().equals("androidx.compose.runtime.GapComposer")) {
-                method.setAccessible(true);
-                return method;
-            }
+        Method method = Anchors.methodByPrefix("Text-", descriptor ->
+                descriptor.startsWith("(Ljava/lang/String;")
+                        && Anchors.paramCount(descriptor) == 20);
+        if (method == null) {
+            throw new NoSuchMethodException("TextKt#Text-");
         }
-        throw new NoSuchMethodException("TextKt#Text-");
+        return method;
     }
+
 
     private static Method findIconMethod() {
         try {
-            for (Method method : iconKt.getDeclaredMethods()) {
-                if (!method.getName().startsWith("Icon-")) {
-                    continue;
-                }
-                Class<?>[] types = method.getParameterTypes();
-                if (types.length == 7
-                        && types[0].getName().equals("androidx.compose.ui.graphics.vector.ImageVector")
-                        && types[4].getName().equals("androidx.compose.runtime.GapComposer")) {
-                    method.setAccessible(true);
-                    return method;
-                }
-            }
+            return Anchors.methodByPrefix("Icon-", descriptor ->
+                    descriptor.startsWith("(Landroidx/compose/ui/graphics/vector/ImageVector;")
+                            && Anchors.paramCount(descriptor) == 7);
         } catch (Throwable t) {
             XLog.e("找 Icon 失败", t);
+            return null;
         }
-        return null;
     }
+
 
     private static Method findClassicItem() {
-        for (String className : new String[]{
-                "androidx.compose.material3.CardKt",
-                "androidx.compose.material3.MenuKt"}) {
-            Class<?> type = Reflect.load(Host.loader(), className);
-            if (type == null) {
-                continue;
-            }
-            for (Method method : type.getDeclaredMethods()) {
-                if (!method.getName().equals("DropdownMenuItem")) {
-                    continue;
-                }
-                Class<?>[] types = method.getParameterTypes();
-                if (types.length == 11
-                        && types[0] == function2
-                        && types[1] == function0
-                        && types[6] == menuItemColors) {
-                    method.setAccessible(true);
-                    return method;
-                }
-            }
-        }
-        return null;
+        // 3.3.0：text 是 Function2；3.4.0：text 变成 ComposableLambdaImpl
+        return Anchors.method("DropdownMenuItem", descriptor ->
+                (descriptor.startsWith("(Lkotlin/jvm/functions/Function2;"
+                        + "Lkotlin/jvm/functions/Function0;")
+                        || descriptor.startsWith("(Landroidx/compose/runtime/internal/"
+                        + "ComposableLambdaImpl;Lkotlin/jvm/functions/Function0;"))
+                        && descriptor.contains("Landroidx/compose/material3/MenuItemColors;")
+                        && Anchors.paramCount(descriptor) == 11);
     }
+
 
     private static Method findExpressiveItem() {
-        Class<?> type = Reflect.load(Host.loader(), "androidx.compose.material3.MenuKt");
-        if (type == null) {
-            return null;
-        }
-        for (Method method : type.getDeclaredMethods()) {
-            if (!method.getName().equals("DropdownMenuItem")) {
-                continue;
-            }
-            Class<?>[] types = method.getParameterTypes();
-            if (types.length == 11 && types[0] == function0 && types[1] == lambdaImpl) {
-                method.setAccessible(true);
-                return method;
-            }
-        }
-        return null;
+        return Anchors.method("DropdownMenuItem", descriptor ->
+                descriptor.startsWith("(Lkotlin/jvm/functions/Function0;"
+                        + "Landroidx/compose/runtime/internal/ComposableLambdaImpl;")
+                        && Anchors.paramCount(descriptor) == 11);
     }
+
 
     private static Method findPopupMethod() {
-        Class<?> type = Reflect.load(Host.loader(), "androidx.compose.material3.MenuKt");
-        if (type == null) {
-            return null;
-        }
-        for (Method method : type.getDeclaredMethods()) {
-            if (!method.getName().equals("DropdownMenuPopup")) {
-                continue;
-            }
-            Class<?>[] types = method.getParameterTypes();
-            if (types.length == 8 && types[0] == boolean.class && types[1] == function0) {
-                method.setAccessible(true);
-                return method;
-            }
-        }
-        return null;
+        return Anchors.method("DropdownMenuPopup", descriptor ->
+                descriptor.startsWith("(ZLkotlin/jvm/functions/Function0;")
+                        && Anchors.paramCount(descriptor) == 8);
     }
 
+
     /** Modifier.alpha：给未选中的行压暗一点。R8 把文件类合并了，按候选类名找。 */
+    /** Modifier.alpha：给未选中的行压暗一点。R8 把文件类合并了，按签名找。 */
     private static Method findAlphaMethod() {
-        String[] classes = {
-                "contrast.Contrast",
-                "androidx.compose.ui.draw.AlphaKt",
-                "androidx.compose.ui.draw.DrawModifierKt",
-        };
-        for (String name : classes) {
-            Class<?> type = Reflect.load(Host.loader(), name);
-            if (type == null) {
-                continue;
-            }
-            for (Method method : type.getDeclaredMethods()) {
-                Class<?>[] types = method.getParameterTypes();
-                if (method.getName().equals("alpha")
-                        && types.length == 2
-                        && types[0].getName().equals("androidx.compose.ui.Modifier")
-                        && types[1] == float.class) {
-                    method.setAccessible(true);
-                    return method;
-                }
-            }
+        Method method = Anchors.method("alpha", descriptor ->
+                descriptor.equals("(Landroidx/compose/ui/Modifier;F)"
+                        + "Landroidx/compose/ui/Modifier;"));
+        if (method == null) {
+            XLog.i("找不到 Modifier.alpha，选中时不做压暗");
         }
-        XLog.i("找不到 Modifier.alpha，选中时不做压暗");
-        return null;
+        return method;
     }
+
 
     private static Object findEmptyModifier() {
         Class<?> companion = Reflect.load(Host.loader(), "androidx.compose.ui.Modifier$Companion");
@@ -304,44 +252,35 @@ final class MenuInjector {
     }
 
     /** 「多选」的图标：用宿主自带的 HugeIcons 里那个清单勾选图标。 */
+    /** 「多选」的图标：用宿主自带的 HugeIcons 里那个清单勾选图标。 */
     private static Object findSelectIcon() {
-        String[][] candidates = {
-                {"io.ktor.http.cio.HttpBodyKt", "getCheckList"},
-                {"io.ktor.util.TextKt", "getTick01"},
-                {"me.rerere.ai.core.UsageKt", "getMoreVertical"},
-        };
-        for (String[] candidate : candidates) {
-            Class<?> type = Reflect.load(Host.loader(), candidate[0]);
-            if (type == null) {
+        String[] candidates = {"getCheckList", "getTick01", "getMoreVertical"};
+        for (String name : candidates) {
+            Method method = Anchors.method(name, descriptor ->
+                    descriptor.equals("()Landroidx/compose/ui/graphics/vector/ImageVector;"));
+            if (method == null) {
                 continue;
             }
-            for (Method method : type.getDeclaredMethods()) {
-                if (method.getName().equals(candidate[1])
-                        && method.getParameterCount() == 0
-                        && method.getReturnType().getName()
-                        .equals("androidx.compose.ui.graphics.vector.ImageVector")) {
-                    try {
-                        method.setAccessible(true);
-                        Object value = method.invoke(null);
-                        if (value != null) {
-                            XLog.i("菜单图标取自 " + candidate[0] + "#" + candidate[1]);
-                            return value;
-                        }
-                    } catch (Throwable t) {
-                        XLog.e("取图标失败：" + candidate[0], t);
-                    }
+            try {
+                Object value = method.invoke(null);
+                if (value != null) {
+                    XLog.i("菜单图标取自 " + method.getDeclaringClass().getName() + "#" + name);
+                    return value;
                 }
+            } catch (Throwable t) {
+                XLog.e("取图标失败：" + name, t);
             }
         }
-        XLog.i("找不到可用的菜单图标");
+        XLog.i("找不到菜单图标，菜单项只用文字");
         return null;
     }
+
 
     // ---------------------------------------------------------------- 列表项
 
     private static void hookConversationItem() {
-        Class<?> type = Reflect.load(Host.loader(), "me.rerere.rikkahub.ui.pages.chat.ChatListKt");
-        Method method = type == null ? null : findByName(type, "ConversationItem");
+        Method method = Anchors.method("ConversationItem", descriptor ->
+                descriptor.startsWith("(Lme/rerere/rikkahub/data/model/Conversation;ZZ"));
         if (method == null) {
             XLog.i("找不到 ConversationItem");
             return;
@@ -380,9 +319,9 @@ final class MenuInjector {
     }
 
     private static void hookProviderItem() {
-        Class<?> type = Reflect.load(Host.loader(),
-                "me.rerere.rikkahub.ui.pages.setting.SettingProviderPageKt");
-        Method method = type == null ? null : findByName(type, "ProviderItem");
+        Method method = Anchors.method("ProviderItem", descriptor ->
+                descriptor.startsWith("(Lme/rerere/ai/provider/ProviderSetting;"
+                        + "Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function0;"));
         if (method == null) {
             XLog.i("找不到 ProviderItem");
             return;
@@ -416,9 +355,9 @@ final class MenuInjector {
     }
 
     private static void hookAssistantItem() {
-        Class<?> type = Reflect.load(Host.loader(),
-                "me.rerere.rikkahub.ui.pages.assistant.AssistantPageKt");
-        Method method = type == null ? null : findByName(type, "AssistantItem");
+        Method method = Anchors.method("AssistantItem", descriptor ->
+                descriptor.startsWith("(Lme/rerere/rikkahub/data/model/Assistant;"
+                        + "Lme/rerere/rikkahub/data/datastore/Settings;"));
         if (method == null) {
             XLog.i("找不到 AssistantItem");
             return;
@@ -638,15 +577,10 @@ final class MenuInjector {
     }
 
     private static void hookContent() {
-        Class<?> type = Reflect.load(Host.loader(), "androidx.compose.material3.MenuKt");
-        if (type == null) {
-            return;
-        }
-        for (Method method : type.getDeclaredMethods()) {
-            String name = method.getName();
-            if (!name.startsWith("DropdownMenuContent") && !name.startsWith("DropdownMenuPopup")) {
-                continue;
-            }
+        java.util.List<Method> targets = Anchors.methods(
+                java.util.Arrays.asList("DropdownMenuContent", "DropdownMenuPopup"),
+                descriptor -> descriptor.contains("Lkotlin/jvm/functions/Function0;"), 8);
+        for (Method method : targets) {
             try {
                 method.setAccessible(true);
                 XposedBridge.hookMethod(method, new XC_MethodHook() {
@@ -760,7 +694,7 @@ final class MenuInjector {
         Object[] args = param.args;
         hostItemClick = args[1];
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(false, iconDrawn);
+        Object text = buildTextLambda(textIsLambda, iconDrawn);
         Object click = buildClickLambda(pendingTarget);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = defaultColors();

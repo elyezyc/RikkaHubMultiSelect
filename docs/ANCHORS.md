@@ -3,7 +3,13 @@
 模块不编译期依赖宿主，所有宿主类型都按名字反射。这份清单是「名字必须对得上」的全部内容，
 `./verify.sh` 会拿它逐项扫宿主发布包；宿主升级后先跑这个，能立刻看出哪里断了。
 
-对照版本：[RikkaHub 3.3.0](https://github.com/rikkahub/rikkahub/tree/3.3.0)。
+对照版本：[RikkaHub 3.3.0](https://github.com/rikkahub/rikkahub/tree/3.3.0) 与
+[3.4.0](https://github.com/rikkahub/rikkahub/tree/3.4.0)。
+
+宿主用 R8 处理，每次发版都会把 Kotlin 文件类重新合并一次（3.4.0 里 `ConversationItem` 从
+`ChatListKt` 搬到了 `kotlin.io.TextStreamsKt`，`AssistantItem` 搬到了
+`org.bouncycastle.math.raw.Nat224`）。所以下面这些位置**不锁死类名**：模块启动时读宿主 APK 的
+DEX 方法表（`DexIndex`），再按「方法名 + 签名」找回声明它的类（`Anchors`）。
 
 ## 入口
 
@@ -65,9 +71,9 @@
 | `kotlin.Unit.INSTANCE` | kotlin-stdlib | 上面的 lambda 返回值 |
 | `CombinedClickableElement#<init>` | androidx.compose.foundation | 包一层长按回调：在会话行上长按时记下「这次是对话菜单」 |
 | `ClickableElement#<init>` | 同上 | 包一层点击回调：点提供商 / 助手的三点时记下目标 |
-| `ChatListKt.ConversationItem` | [`ChatDrawer.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatDrawer.kt) / [`ConversationList.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ConversationList.kt) | 长按菜单的来源（R8 把这两个文件合进了 `ChatListKt`） |
+| `ConversationItem(Conversation, boolean, boolean, Modifier, …)` | [`ChatDrawer.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatDrawer.kt) / [`ConversationList.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ConversationList.kt) | 长按菜单的来源（按签名查找，3.3.0 在 `ChatListKt`，3.4.0 在 `kotlin.io.TextStreamsKt`） |
 | `SettingProviderPageKt.ProviderItem` | [`SettingProviderPage.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/setting/SettingProviderPage.kt) | 提供商三点菜单的来源 |
-| `AssistantPageKt.AssistantItem` | [`AssistantPage.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/assistant/AssistantPage.kt) | 助手三点菜单的来源 |
+| `AssistantItem(Assistant, Settings, Modifier, List, …)` | [`AssistantPage.kt`](https://github.com/rikkahub/rikkahub/blob/3.3.0/app/src/main/java/me/rerere/rikkahub/ui/pages/assistant/AssistantPage.kt) | 助手三点菜单的来源（按签名查找） |
 
 这些签名在模块启动时逐项校验（参数类型也要对得上），任何一项对不上就整体关掉菜单注入，
 退回右侧的悬浮按钮，不会让宿主在组合过程中崩掉。
@@ -76,11 +82,11 @@
 
 | 挂钩点 | 用途 |
 | --- | --- |
-| `Updater#mutableStateOf$default` | 造一个 Compose 的 `MutableState`，改它触发列表重组 |
+| `mutableStateOf$default(Object)` | 造一个 Compose 的 `MutableState`，改它触发列表重组（3.3.0 在 `Updater`，3.4.0 在 `androidx.compose.runtime.Stack`） |
 | `State#getValue` / `MutableState#setValue` | 行组合时读它登记依赖；切换选中时写它 |
 | `Modifier$Companion.$$INSTANCE` | `Icon` 需要的空 Modifier |
-| `contrast.Contrast#alpha(Modifier, float)` | 未选中的提供商 / 助手行压暗（R8 合并后的类名） |
-| `ChatListKt#ConversationItem` 的 `selected` 参数 | 会话行直接复用宿主自己的选中底色 |
+| `alpha(Modifier, float): Modifier` | 未选中的提供商 / 助手行压暗（按签名查找，3.3.0 在 `contrast.Contrast`，3.4.0 在 `androidx.core.view.ViewKt`） |
+| `ConversationItem` 的 `selected` 参数 | 会话行直接复用宿主自己的选中底色 |
 | `ProviderItem` / `AssistantItem` 的点击参数 | 选中模式下把「打开详情」换成「切换选中」 |
 
 底部那条操作栏是模块自己画的 Android View，形状和宿主选消息时的悬浮工具栏一致；
@@ -122,7 +128,7 @@ R8 把 getter 全内联掉了，所以按字段名读（`surface`、`primary`、
 | `PresetThemeKt.findThemeById` | 删除 | 从 `getPresetThemes()` 列表里按 id 找 |
 | `ConversationDAO` 接口 | 接口类被删，只剩实现类 | 走 Room 的 `SupportSQLiteDatabase` |
 | `ItemActionMenuKt` / `ItemAction` | 内联进调用方后删除 | 直接挂 `MenuKt.DropdownMenuItem` 加一项 |
-| `ConversationListKt` / `ChatDrawerKt` | 被合并进 `ChatListKt` | 按 `ChatListKt.ConversationItem` 认栈帧 |
+| `ConversationItem` | 按签名查找 | 认出会话行 |
 | `ClickableKt` | 类被删（只剩 `CombinedClickableNode` 等） | 不走点击修饰符这条路 |
 
 另外不少挂起函数的续体形参从 `kotlin.coroutines.Continuation` 被收窄成了

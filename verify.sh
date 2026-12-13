@@ -4,11 +4,20 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK="${1:-$ROOT/dist/RikkaHubMultiSelect-1.0.0.apk}"
+APK="${1:-$ROOT/dist/RikkaHubMultiSelect-1.1.0.apk}"
 JDK_HOME="${JDK_HOME:-$(ls -d "$ROOT"/tools/jdk-* 2>/dev/null | head -1 || true)}"
 
 echo "############ 1/3 反射锚点（对照宿主 APK） ############"
-python3 "$ROOT/tools/verify_anchors.py" "${HOST_APK:-$ROOT/rikkahub-3.3.0.apk}"
+HOSTS=("$ROOT/rikkahub-3.3.0.apk" "$ROOT/rikkahub-3.4.0.apk")
+if [ -n "${HOST_APK:-}" ]; then
+    HOSTS=("$HOST_APK")
+fi
+for host in "${HOSTS[@]}"; do
+    if [ -f "$host" ]; then
+        python3 "$ROOT/tools/verify_anchors.py" "$host"
+        echo
+    fi
+done
 
 echo
 echo "############ 2/3 JVM 单元测试 ############"
@@ -27,6 +36,8 @@ STUB_SOURCES=$(find "$ROOT/stubs" -name '*.java' | sort)
     "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/Sql.java" \
     "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/Uuids.java" \
     "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/Suspend.java" \
+    "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/Anchors.java" \
+    "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/DexIndex.java" \
     "$ROOT/module/src/com/elyezyc/rikkahubmultiselect/XLog.java" \
     "$ROOT/tests/com/elyezyc/rikkahubmultiselect/SelfTest.java"
 "$JDK_HOME/bin/java" -cp "$OUT:$XPOSED_JAR" com.elyezyc.rikkahubmultiselect.SelfTest

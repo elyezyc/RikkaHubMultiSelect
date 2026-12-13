@@ -3,7 +3,7 @@
 给 RikkaHub 加一个多选。长按会话，或者点提供商、助手右边的三个点，菜单第一项会多出一个「多选」，
 点进去就能一次处理好几条。
 
-宿主是 [RikkaHub](https://github.com/rikkahub/rikkahub)（`me.rerere.rikkahub`），按 3.3.0 的源码对过。
+宿主是 [RikkaHub](https://github.com/rikkahub/rikkahub)（`me.rerere.rikkahub`），3.3.0 和 3.4.0 都对过。
 包名 `com.elyezyc.rikkahubmultiselect`，Xposed API 82，GPL-3.0-or-later。
 安装包在 [Releases](https://github.com/elyezyc/RikkaHubMultiSelect/releases)，每次改了什么记在
 [CHANGELOG.md](CHANGELOG.md)。
@@ -50,7 +50,8 @@ RikkaHub 里的列表都是单条操作：删会话要一条条长按，改提�
 模块里没打包任何宿主代码，启动时按类名反射拿到宿主的 `SettingsStore`、`ConversationRepository`
 和数据库，之后都走宿主自己的数据层：
 
-- 删会话调 `ConversationRepository.deleteConversation`，搜索索引、收藏、附件都由宿主自己清理。
+- 删会话走 `ChatService.deleteConversation`（宿主自己删除会话也是这条路径），
+  搜索索引、收藏、附件、草稿和正在跑的生成都由宿主自己收拾，界面也会跟着刷新。
 - 置顶、换助手、换文件夹只是改一列，用一条 UPDATE 包在 Room 事务里。
 - 提供商和助手的增删改走 `SettingsStore.update`，和设置页里点按钮是同一条路；
   新的 `Settings` 用编译器生成的 `copy$default` 造，不去改宿主手里那份对象。
@@ -59,6 +60,8 @@ RikkaHub 里的列表都是单条操作：删会话要一条条长按，改提�
 - 菜单项是这么加的：R8 把 `ItemActionMenu` 那些封装全内联掉了，本来没有地方能改菜单的动作列表，
   而应用菜单实际走的是 `CardKt.DropdownMenuItem`。模块在列表项组合时记住「这是哪个列表、哪一行」，
   等菜单第一项开始组合时，用宿主自己的 `DropdownMenuItem` 多加一项。
+- 挂钩点不按类名写死：启动时读一遍宿主的 DEX 方法表，按「方法名 + 签名」找声明它的类。
+  R8 每次发版都会重新合并文件类，3.4.0 就把这些方法搬到了别的类里。
 - 选中状态直接在行上改参数：会话行把宿主的 `selected` 置上，点击换成切换选中；提供商和助手行
   包一层点击、未选中的压暗。宿主不会因为我们变了就自己重组，所以每次选中变化还会轻轻推一下
   宿主的设置流，让列表重画一次。
@@ -96,7 +99,8 @@ platform 36 的 `android.jar`，还有 Xposed 的 `api-82.jar`：
 产物在 `dist/`。签名信息从 `Key/keystore.properties` 读，也可以用 `KS_PASS`、`KEY_ALIAS`、
 `KEY_PASS` 覆盖。`Key/`、`tools/` 下的工具链和 `dist/` 都不进仓库，APK 只放 Releases。
 
-`./verify.sh` 干三件事：拿 dexdump 对着宿主 APK 核 86 个反射锚点；跑 21 项 JVM 单测；
+`./verify.sh` 干三件事：拿 dexdump 对着宿主 APK 核 86 个反射锚点（3.3.0 和 3.4.0 都跑）；
+跑 27 项 JVM 单测；
 检查产出的 APK（入口、清单，以及有没有把编译期替身和 Xposed API 打进去）。
 
 ## 许可

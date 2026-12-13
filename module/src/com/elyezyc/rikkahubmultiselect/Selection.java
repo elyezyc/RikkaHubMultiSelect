@@ -86,21 +86,12 @@ final class Selection {
 
     static void install(ClassLoader loader) {
         try {
-            Class<?> updater = Class.forName("androidx.compose.runtime.Updater", false, loader);
-            Method factory = null;
-            for (Method method : updater.getDeclaredMethods()) {
-                if (method.getName().startsWith("mutableStateOf")
-                        && method.getParameterCount() >= 1
-                        && method.getReturnType().getName()
-                        .equals("androidx.compose.runtime.ParcelableSnapshotMutableState")) {
-                    factory = method;
-                    break;
-                }
-            }
+            Method factory = Anchors.methodByPrefix("mutableStateOf", descriptor ->
+                    descriptor.startsWith("(Ljava/lang/Object;)")
+                            && descriptor.endsWith("ParcelableSnapshotMutableState;"));
             if (factory == null) {
-                throw new NoSuchMethodException("Updater#mutableStateOf");
+                throw new NoSuchMethodException("mutableStateOf");
             }
-            factory.setAccessible(true);
             Class<?> state = Class.forName("androidx.compose.runtime.State", false, loader);
             tickGet = state.getMethod("getValue");
             tickSet = Class.forName("androidx.compose.runtime.MutableState", false, loader)

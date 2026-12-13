@@ -125,29 +125,16 @@ REQUIRED = [
      ("Ljava/lang/String;",)),
     ("CustomTheme#generateColorScheme", "Lme/rerere/rikkahub/ui/theme/CustomTheme;", "method",
      "generateColorScheme", ("(Z)Landroidx/compose/material3/ColorScheme;",)),
-    ("CardKt#DropdownMenuItem（应用菜单真正用的）", "Landroidx/compose/material3/CardKt;",
-     "method", "DropdownMenuItem",
-     ("Lkotlin/jvm/functions/Function2;", "Lkotlin/jvm/functions/Function0;", "MenuItemColors;")),
-    ("MenuItemColors#<init>", "Landroidx/compose/material3/MenuItemColors;", "method",
-     "<init>", ("(JJJJJJJJ)V",)),
     ("CombinedClickableElement#<init>", "Landroidx/compose/foundation/CombinedClickableElement;",
      "method", "<init>", ("Lkotlin/jvm/functions/Function0;", "Lkotlin/jvm/functions/Function0;")),
     ("ClickableElement#<init>", "Landroidx/compose/foundation/ClickableElement;", "method",
      "<init>", ("Lkotlin/jvm/functions/Function0;",)),
-    ("Updater#mutableStateOf$default", "Landroidx/compose/runtime/Updater;", "method",
-     "mutableStateOf$default", ("Landroidx/compose/runtime/ParcelableSnapshotMutableState;",)),
     ("State#getValue", "Landroidx/compose/runtime/State;", "method", "getValue",
      ("()Ljava/lang/Object;",)),
     ("MutableState#setValue", "Landroidx/compose/runtime/MutableState;", "method", "setValue",
      ("(Ljava/lang/Object;)V",)),
     ("Modifier.Companion.$$INSTANCE", "Landroidx/compose/ui/Modifier$Companion;", "field",
      "$$INSTANCE", ("Landroidx/compose/ui/Modifier$Companion;",)),
-    ("Modifier.alpha", "Lcontrast/Contrast;", "method", "alpha",
-     ("Landroidx/compose/ui/Modifier;", "F)Landroidx/compose/ui/Modifier;")),
-    ("HugeIcons.getCheckList", "Lio/ktor/http/cio/HttpBodyKt;", "method", "getCheckList",
-     ("Landroidx/compose/ui/graphics/vector/ImageVector;",)),
-    ("HugeIcons.getTick01", "Lio/ktor/util/TextKt;", "method", "getTick01",
-     ("Landroidx/compose/ui/graphics/vector/ImageVector;",)),
     ("kotlin.jvm.functions.Function1", "Lkotlin/jvm/functions/Function1;", "class", None, None),
     ("MenuKt#DropdownMenuPopup", "Landroidx/compose/material3/MenuKt;", "method",
      "DropdownMenuPopup", ("ComposableLambdaImpl;", "Lkotlin/jvm/functions/Function0;")),
@@ -155,12 +142,8 @@ REQUIRED = [
      "DropdownMenuItem", ("ComposableLambdaImpl;", "Lkotlin/jvm/functions/Function2;", "GapComposer;")),
     ("ComposableLambdaImpl#<init>", "Landroidx/compose/runtime/internal/ComposableLambdaImpl;",
      "method", "<init>", ("(IZLjava/lang/Object;)V",)),
-    ("ChatListKt#ConversationItem", "Lme/rerere/rikkahub/ui/pages/chat/ChatListKt;", "method",
-     "ConversationItem", ("Lme/rerere/rikkahub/data/model/Conversation;",)),
     ("SettingProviderPageKt#ProviderItem", "Lme/rerere/rikkahub/ui/pages/setting/SettingProviderPageKt;",
      "method", "ProviderItem", ("Lme/rerere/ai/provider/ProviderSetting;",)),
-    ("AssistantPageKt#AssistantItem", "Lme/rerere/rikkahub/ui/pages/assistant/AssistantPageKt;",
-     "method", "AssistantItem", ("Lme/rerere/rikkahub/data/model/Assistant;",)),
     ("kotlin.Unit.INSTANCE", "Lkotlin/Unit;", "field", "INSTANCE", ("Lkotlin/Unit;",)),
 
     ("PresetTheme.standardLight", "Lme/rerere/rikkahub/ui/theme/PresetTheme;", "field",
@@ -217,6 +200,25 @@ REQUIRED = [
 ]
 
 
+# R8 每次发版都会重新合并文件类，这些成员按「名字 + 签名」核对，不锁死宿主类名
+SIG_REQUIRED = [
+    ("ConversationItem", "ConversationItem", "startswith",
+     "(Lme/rerere/rikkahub/data/model/Conversation;ZZ"),
+    ("AssistantItem", "AssistantItem", "startswith",
+     "(Lme/rerere/rikkahub/data/model/Assistant;Lme/rerere/rikkahub/data/datastore/Settings;"),
+    ("mutableStateOf$default", "mutableStateOf$default", "endswith",
+     "Landroidx/compose/runtime/ParcelableSnapshotMutableState;"),
+    ("Modifier.alpha", "alpha", "exact",
+     "(Landroidx/compose/ui/Modifier;F)Landroidx/compose/ui/Modifier;"),
+    ("HugeIcons.getCheckList", "getCheckList", "exact",
+     "()Landroidx/compose/ui/graphics/vector/ImageVector;"),
+    ("HugeIcons.getTick01", "getTick01", "exact",
+     "()Landroidx/compose/ui/graphics/vector/ImageVector;"),
+    ("ChatService#deleteConversation", "deleteConversation", "startswith",
+     "(Lkotlin/uuid/Uuid;"),
+]
+
+
 # 名字带混淆后缀的成员：按前缀 + 形参个数核对
 PREFIX_REQUIRED = [
     ("TextKt#Text-(String)", "Landroidx/compose/material3/TextKt;", 20, "Text-"),
@@ -241,6 +243,41 @@ def _split_params(descriptor):
             params.append(char)
             index += 1
     return params
+
+
+def check_signature(classes, name, kind, value):
+    for members in classes.values():
+        for method_name, descriptor in members["method"]:
+            if method_name != name:
+                continue
+            if kind == "exact" and descriptor == value:
+                return True
+            if kind == "startswith" and descriptor.startswith(value):
+                return True
+            if kind == "endswith" and descriptor.endswith(value):
+                return True
+    return False
+
+
+def check_menu_item(classes):
+    """应用菜单实际调用的经典 DropdownMenuItem：3.3.0 的 text 是 Function2，3.4.0 是 ComposableLambdaImpl。"""
+    for members in classes.values():
+        for name, descriptor in members["method"]:
+            if name != "DropdownMenuItem":
+                continue
+            if "Landroidx/compose/material3/MenuItemColors;" not in descriptor:
+                continue
+            if not (descriptor.startswith("(Lkotlin/jvm/functions/Function2;")
+                    or descriptor.startswith(
+                        "(Landroidx/compose/runtime/internal/ComposableLambdaImpl;")):
+                continue
+            if _count_params(descriptor) == 11:
+                return True
+    return False
+
+
+def _count_params(descriptor):
+    return len(_split_params(descriptor))
 
 
 def main():
@@ -305,11 +342,22 @@ def main():
         if not ok:
             failures.append(label)
 
+    for label, name, kind, value in SIG_REQUIRED:
+        ok = check_signature(classes, name, kind, value)
+        print(("ok    " if ok else "FAIL  ") + label)
+        if not ok:
+            failures.append(label)
+
+    ok = check_menu_item(classes)
+    print(("ok    " if ok else "FAIL  ") + "DropdownMenuItem（应用菜单实际调用的那个）")
+    if not ok:
+        failures.append("DropdownMenuItem")
+
     print()
     print("宿主：%s" % apk)
     if failures:
         raise SystemExit("锚点缺失 %d 项" % len(failures))
-    print("锚点全部存在（%d 项）" % (len(REQUIRED) + len(PREFIX_REQUIRED)))
+    print("锚点全部存在（%d 项）" % (len(REQUIRED) + len(PREFIX_REQUIRED) + len(SIG_REQUIRED) + 1))
 
 
 if __name__ == "__main__":

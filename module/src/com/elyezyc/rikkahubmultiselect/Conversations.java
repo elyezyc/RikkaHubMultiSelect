@@ -99,19 +99,47 @@ final class Conversations {
 
     /** @return 真正删掉的会话数量 */
     static int delete(List<String> ids) throws Throwable {
-        Object repo = Host.repository();
-        Method getById = Reflect.method(Host.repositoryClass(), "getConversationById", 2);
-        Method delete = Reflect.method(Host.repositoryClass(), "deleteConversation", 2);
-        if (getById == null || delete == null) {
-            throw new NoSuchMethodException("ConversationRepository 的删除接口变了");
+        // 优先走 ChatService.deleteConversation(Uuid)：宿主自己删除会话也是这条路，
+        // 它会停掉正在跑的生成、清掉草稿、通知界面刷新；只删仓库的话界面可能不刷新。
+        Object chat = Host.chatService();
+        Method chatDelete = chat == null ? null : Anchors.inClass(chat.getClass(),
+                "deleteConversation", descriptor ->
+                        descriptor.startsWith("(Lkotlin/uuid/Uuid;"));
+        Method getById = null;
+        Method delete = null;
+        if (chatDelete == null) {
+            Object repo = Host.repository();
+            getById = Reflect.method(Host.repositoryClass(), "getConversationById", 2);
+            delete = Reflect.method(Host.repositoryClass(), "deleteConversation", 2);
+            if (getById == null || delete == null) {
+                throw new NoSuchMethodException("ConversationRepository 的删除接口变了");
+            }
         }
         int deleted = 0;
+        Throwable firstError = null;
         for (String id : ids) {
-            Object conversation = Suspend.call(repo, getById, Uuids.parse(id));
-            if (conversation != null) {
-                Suspend.call(repo, delete, conversation);
-                deleted++;
+            try {
+                if (chatDelete != null) {
+                    Suspend.call(chat, chatDelete, Uuids.parse(id));
+                    deleted++;
+                } else {
+                    Object conversation = Suspend.call(Host.repository(), getById, Uuids.parse(id));
+                    if (conversation == null) {
+                        XLog.i("删除会话时找不到这一条：" + id);
+                        continue;
+                    }
+                    Suspend.call(Host.repository(), delete, conversation);
+                    deleted++;
+                }
+            } catch (Throwable t) {
+                XLog.e("删除会话失败：" + id, t);
+                if (firstError == null) {
+                    firstError = t;
+                }
             }
+        }
+        if (deleted == 0 && firstError != null) {
+            throw firstError;
         }
         return deleted;
     }
