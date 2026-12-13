@@ -176,6 +176,10 @@ final class MenuInjector {
                 hookPopup();
             }
             hookContent();
+            hookMenuItem(classicItem, true);
+            if (expressiveItem != null) {
+                hookMenuItem(expressiveItem, false);
+            }
             iconAvailable = iconMethod != null && selectIcon != null && emptyModifier != null;
             resolved = true;
             XLog.i("菜单注入已启用（经典菜单项：" + classicItem.getDeclaringClass().getSimpleName()
@@ -595,14 +599,6 @@ final class MenuInjector {
                             }
                             armedTarget = NONE;
                             armedId = null;
-                            // 把「多选」拼在菜单内容最前面：在宿主自己的内容 lambda 里组合，
-                            // 不直接在挂钩回调里调 composable
-                            for (int i = 0; i < param.args.length; i++) {
-                                if (lambdaImpl.isInstance(param.args[i])) {
-                                    param.args[i] = wrapMenuContent(param.args[i], target);
-                                    break;
-                                }
-                            }
                         }
                     } catch (Throwable t) {
                         XLog.e("识别菜单失败", t);

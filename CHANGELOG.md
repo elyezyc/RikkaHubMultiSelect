@@ -2,23 +2,35 @@
 
 ## 1.1.1 — 2026-12-13
 
-修 1.1.0 在 3.4.0 上打开菜单就崩的问题（`Compose Runtime internal error ... Start/end imbalance`）。
+修 1.1.0 在 3.4.0 上打开菜单崩溃、以及改法没生效导致菜单里看不到「多选」的问题。
 
-原因是 1.1.0 从 `DropdownMenuItem` 的挂钩回调里直接调宿主的 `DropdownMenuItem` 组合菜单项：
-3.4.0 把文字参数从 `Function2` 换成了 `ComposableLambdaImpl`，而 `ComposableLambdaImpl` 会按调用点的
-参数个数把内部 block 转成 `FunctionN`；传一个 `Function2` 进去，遇到 3 个参数的调用点就会在组合里抛异常，
-异常被我们的兜底 catch 吞掉，Compose 的分组计数就对不上了。
+### 崩溃：`Compose Runtime internal error … Start/end imbalance`
 
-改动：
+1.1.0 从 `DropdownMenuItem` 的挂钩回调里直接调宿主的 `DropdownMenuItem` 组合这一项。3.4.0 把菜单项的
+文字参数从 `Function2` 换成了 `ComposableLambdaImpl`，而 `ComposableLambdaImpl` 会按调用点的参数个数
+把内部 block 转成对应的 `FunctionN`；传进去的是 2 参数的 block，遇到 3 个参数的调用点就在组合里抛异常，
+异常被兜底 catch 吞掉，Compose 的分组计数对不上，`endRoot` 报失衡。
 
-- 不再在挂钩回调里调 composable。改成钩 `DropdownMenuPopup`，把宿主的**菜单内容 lambda** 包一层：
-  在内容 lambda 里先组合「多选」，再原样调用宿主的内容。这是真正的组合上下文，参数个数也和宿主一致。
-- 文字 / 图标 / 内容这几层 lambda 的 block 都改成同时实现 `Function0..Function4`，
-  `ComposableLambdaImpl` 按几个参数调都能接住；转发宿主内容时按实际参数个数选对应的 `invoke` 桥。
-- `MenuItemColors` 的构造器参数个数按实际签名来（3.3.0 是 8 个 long，3.4.0 是 6 个 long），
+改法：
+
+- 文字 / 图标逻辑的 block 改成同时实现 `Function0..Function4`，宿主按几个参数调都能接住；
+  取 composer 时统一按「倒数第二个参数」取。
+- `MenuItemColors` 构造器按签名实际参数个数构造（3.3.0 是 8 个 long，3.4.0 是 6 个 long），
   之前 3.4.0 上一直构造失败、悄悄退回了宿主自己的颜色。
-- 菜单项的内边距直接读 `MenuDefaults.DropdownMenuItemContentPadding` 静态字段，颜色用
-  `MenuDefaults.itemColors(composer)`，和宿主菜单项一致。
+
+### 菜单里看不到「多选」
+
+第一次的改法是「包装 `DropdownMenuPopup` 的内容 lambda」，但 3.4.0（3.3.0 也一样）把
+`DropdownMenuPopup` 整个内联进了各处的菜单代码，dex 里只剩 2～3 个调用点，挂钩点根本触发不到，
+所以菜单里什么都没加。
+
+现在改回在 `CardKt.DropdownMenuItem` 上注入（应用菜单实际就走这个函数，3.4.0 里有十几个调用点），
+配合上面 arity 自适应和颜色修复，注入不再破坏组合。
+
+### 其它
+
+- 版本号保持 1.1.1。
+- `./verify.sh` 仍然对 3.3.0 / 3.4.0 各核 86 个锚点，27 项单测通过，产物检查通过。
 
 ## 1.1.0 — 2026-12-13
 
