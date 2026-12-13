@@ -32,3 +32,6 @@
 *.iml
 .vscode/
 .DS_Store
+
+# 更新日志放到 DevelopmentLog/，仓库里只留 README
+/CHANGELOG.md

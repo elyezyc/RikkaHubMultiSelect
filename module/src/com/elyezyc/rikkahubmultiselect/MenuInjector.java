@@ -64,6 +64,7 @@ final class MenuInjector {
     private static Object menuItemPadding;
     private static Method menuItemColorsMethod;
     private static Method lambdaInvokeBridge;
+    private static Method rememberLambda;
     private static final java.util.Map<Integer, Method> invokeBridges = new java.util.HashMap<>();
     private static final java.util.Set<Object> WRAPPED =
             java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -167,6 +168,9 @@ final class MenuInjector {
             } catch (Throwable t) {
                 XLog.e("找不到 ComposableLambdaImpl#invoke(Object,Object)", t);
             }
+            rememberLambda = Anchors.method("rememberComposableLambda", descriptor ->
+                    descriptor.startsWith("(ILkotlin/Function;")
+                            && descriptor.endsWith("Landroidx/compose/runtime/internal/ComposableLambdaImpl;"));
 
             hookConversationItem();
             hookProviderItem();
@@ -675,7 +679,7 @@ final class MenuInjector {
     /** 在菜单内容里组合出「多选」这一项。 */
     private static void composeItem(int target, Object composer) throws Throwable {
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(textIsLambda, iconDrawn);
+        Object text = buildTextLambda(textIsLambda, iconDrawn, composer);
         Object click = buildClickLambda(target);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = null;
@@ -835,7 +839,7 @@ final class MenuInjector {
         Object[] args = param.args;
         hostItemClick = args[1];
         final boolean[] iconDrawn = new boolean[1];
-        Object text = buildTextLambda(textIsLambda, iconDrawn);
+        Object text = buildTextLambda(textIsLambda, iconDrawn, args[8]);
         Object click = buildClickLambda(pendingTarget);
         Object icon = buildIconLambda(iconDrawn);
         Object colors = defaultColors();
@@ -972,6 +976,11 @@ final class MenuInjector {
 
     private static Object buildTextLambda(boolean expressive, final boolean[] iconDrawn)
             throws Throwable {
+        return buildTextLambda(expressive, iconDrawn, null);
+    }
+
+    private static Object buildTextLambda(boolean expressive, final boolean[] iconDrawn,
+                                          Object composer) throws Throwable {
         Object block = Proxy.newProxyInstance(function2.getClassLoader(), lambdaInterfaces(),
                 new java.lang.reflect.InvocationHandler() {
                     @Override
@@ -983,7 +992,13 @@ final class MenuInjector {
                         return fallback(proxy, method, args);
                     }
                 });
-        return expressive ? lambdaCtor.newInstance(LAMBDA_KEY, false, block) : block;
+        if (!expressive) {
+            return block;
+        }
+        if (rememberLambda != null && composer != null) {
+            return rememberLambda.invoke(null, LAMBDA_KEY, block, composer);
+        }
+        return lambdaCtor.newInstance(LAMBDA_KEY, false, block);
     }
 
     private static Object buildIconLambda(final boolean[] iconDrawn) {

@@ -5,8 +5,7 @@
 
 宿主是 [RikkaHub](https://github.com/rikkahub/rikkahub)（`me.rerere.rikkahub`），3.3.0 和 3.4.0 都对过。
 包名 `com.elyezyc.rikkahubmultiselect`，Xposed API 82，GPL-3.0-or-later。
-安装包在 [Releases](https://github.com/elyezyc/RikkaHubMultiSelect/releases)，每次改了什么记在
-[CHANGELOG.md](CHANGELOG.md)。
+安装包在 [Releases](https://github.com/elyezyc/RikkaHubMultiSelect/releases)。
 
 ## 为什么做这个
 
